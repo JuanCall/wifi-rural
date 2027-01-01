@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { collection, doc, limit, onSnapshot, orderBy, query, updateDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, limit, onSnapshot, orderBy, query, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../../firebase.js';
 import { extendHouse } from '../../lib/houses.js';
 import { DEFAULT_PRICES, GRACE_MINUTES, PLAN_DAYS, fmtDate, money } from '../../lib/plans.js';
@@ -13,6 +13,7 @@ export default function RequestsTab({ config, onPendingCount }) {
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState(null);
   const [error, setError] = useState('');
+  const [proofView, setProofView] = useState({ open: false, reqId: '', url: '', loading: false, error: '' });
 
   const prices = { ...DEFAULT_PRICES, ...(config?.prices || {}) };
 
@@ -71,6 +72,28 @@ export default function RequestsTab({ config, onPendingCount }) {
     } finally {
       setBusy('');
     }
+  }
+
+  async function openProof(req) {
+    if (!req.proofId) {
+      setProofView({ open: true, reqId: req.id, url: '', loading: false, error: 'Esta solicitud no tiene captura adjunta.' });
+      return;
+    }
+    setProofView({ open: true, reqId: req.id, url: '', loading: true, error: '' });
+    try {
+      const snap = await getDoc(doc(db, 'paymentProofs', req.proofId));
+      if (!snap.exists()) {
+        setProofView({ open: true, reqId: req.id, url: '', loading: false, error: 'No se encontró la captura. Pudo haberse eliminado.' });
+        return;
+      }
+      setProofView({ open: true, reqId: req.id, url: snap.data().proof || '', loading: false, error: '' });
+    } catch (e) {
+      setProofView({ open: true, reqId: req.id, url: '', loading: false, error: 'No se pudo cargar la captura: ' + e.message });
+    }
+  }
+
+  function closeProof() {
+    setProofView({ open: false, reqId: '', url: '', loading: false, error: '' });
   }
 
   async function reject(req) {
@@ -132,6 +155,20 @@ export default function RequestsTab({ config, onPendingCount }) {
                 {r.method === 'yape' ? 'Yape' : 'Plin'}
               </div>
               <div className="small muted">{fmtDate(r.createdAt)}</div>
+              <div>
+                {r.proofId ? (
+                  <button
+                    type="button"
+                    className="btn small"
+                    disabled={proofView.loading && proofView.reqId === r.id}
+                    onClick={() => openProof(r)}
+                  >
+                    {proofView.loading && proofView.reqId === r.id ? 'Cargando captura…' : 'Ver captura del pago'}
+                  </button>
+                ) : (
+                  <span className="small muted">Sin captura adjunta.</span>
+                )}
+              </div>
               {!r.gaQv && <div className="note warn small">Sin firma del portal (ga_Qv). La activación puede fallar hasta que el cliente reconecte y abra el portal.</div>}
               {active ? (
                 <div className="actions">
@@ -186,6 +223,22 @@ export default function RequestsTab({ config, onPendingCount }) {
           );
         })}
       </div>
+
+      {proofView.open && (
+        <div className="modal" role="dialog" aria-modal="true" aria-label="Captura del pago" onClick={closeProof}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="row between">
+              <strong>Captura del pago</strong>
+              <button type="button" className="btn small" onClick={closeProof}>
+                Cerrar
+              </button>
+            </div>
+            {proofView.loading && <div className="muted small">Cargando captura…</div>}
+            {proofView.error && <div className="note err">{proofView.error}</div>}
+            {proofView.url && <img className="proof-full" src={proofView.url} alt="Captura del pago" />}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

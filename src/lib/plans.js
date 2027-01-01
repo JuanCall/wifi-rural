@@ -12,9 +12,10 @@ export function isMac(mac) {
   return /^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/.test(mac || '');
 }
 
-// Month key used to allow one grace per MAC per month.
+// Month key used to allow one grace per MAC per month. Uses UTC so it matches
+// the server clock that firestore.rules checks (request.time).
 export function currentCycle(date = new Date()) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
 export function money(value) {

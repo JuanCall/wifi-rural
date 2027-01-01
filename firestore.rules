@@ -40,8 +40,12 @@ service cloud.firestore {
       allow create: if isMac(request.resource.data.mac)
         && request.resource.data.keys().hasOnly([
              'mac', 'gaCmac', 'gaApMac', 'gaQv', 'gaSsid', 'gaSrvr', 'gaNasId',
-             'house', 'name', 'planDays', 'amount', 'method', 'status', 'createdAt'
+             'house', 'name', 'planDays', 'amount', 'method', 'status', 'createdAt', 'proofId'
            ])
+        && (!('proofId' in request.resource.data)
+            || (request.resource.data.proofId is string
+                && request.resource.data.proofId.size() > 0
+                && request.resource.data.proofId.size() <= 40))
         && gaFieldsOk(request.resource.data)
         && request.resource.data.status == 'pending'
         && request.resource.data.planDays in [1, 3, 14, 30]
@@ -61,7 +65,9 @@ service cloud.firestore {
     }
 
     // One 10-minute grace per MAC per month. The document ID is
-    // "<MAC>_<YYYY-MM>", so a second create in the same month fails.
+    // "<MAC>_<YYYY-MM>", so a second create in the same month fails. The
+    // cycle must be the server's UTC month (request.time), not the client's
+    // clock, so changing the phone date does not grant a second grace.
     match /graceRequests/{graceId} {
       allow get, list: if isAdmin();
       allow create: if isMac(request.resource.data.mac)
@@ -72,10 +78,27 @@ service cloud.firestore {
         && gaFieldsOk(request.resource.data)
         && request.resource.data.cycle is string
         && request.resource.data.cycle.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+        && request.resource.data.cycle == string(request.time.year()) + '-'
+             + (request.time.month() < 10 ? '0' : '') + string(request.time.month())
         && graceId == request.resource.data.mac + '_' + request.resource.data.cycle
         && request.resource.data.applied == false
         && request.resource.data.createdAt == request.time;
       allow update, delete: if isAdmin();
+    }
+
+    // Payment screenshots as base64 JPEG strings (no Firebase Storage). The
+    // portal creates one before the request; only admins can read it.
+    match /paymentProofs/{proofId} {
+      allow get, list: if isAdmin();
+      allow create: if isMac(request.resource.data.mac)
+        && proofId.size() > 0 && proofId.size() <= 40
+        && request.resource.data.keys().hasOnly(['proof', 'mac', 'createdAt'])
+        && request.resource.data.proof is string
+        && request.resource.data.proof.size() <= 450000
+        && request.resource.data.proof.matches('^data:image/jpeg;base64,')
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin();
     }
 
     // Per-house state. Written by the admin panel; the cron job uses the

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { addDoc, collection, doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../firebase.js';
 import { DEFAULT_PRICES, GRACE_MINUTES, PLAN_DAYS, currentCycle, isMac, money, normalizeMac } from '../lib/plans.js';
+import { compressProof } from '../lib/image.js';
 
 const WEBHOOK = import.meta.env.VITE_APPS_SCRIPT_URL || '';
 
@@ -100,6 +101,11 @@ export default function Portal() {
 
   const [grace, setGrace] = useState('idle');
 
+  const [proof, setProof] = useState('');
+  const [proofBusy, setProofBusy] = useState(false);
+  const [proofError, setProofError] = useState('');
+  const [proofKey, setProofKey] = useState(0);
+
   useEffect(() => {
     return onSnapshot(
       doc(db, 'config', 'settings'),
@@ -116,8 +122,30 @@ export default function Portal() {
   const houseOk = house.trim().length > 0;
   const nameOk = name.trim().length > 0;
   const macOk = isMac(mac);
-  const formOk = houseOk && nameOk && macOk && amount > 0;
+  const formOk = houseOk && nameOk && macOk && amount > 0 && Boolean(proof);
   const linked = Boolean(link.gaApMac && link.gaQv);
+
+  async function onProofChange(ev) {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    setProofBusy(true);
+    setProofError('');
+    try {
+      const dataUrl = await compressProof(file);
+      setProof(dataUrl);
+    } catch (e) {
+      setProof('');
+      setProofError(e?.message || 'No se pudo procesar la imagen.');
+    } finally {
+      setProofBusy(false);
+    }
+  }
+
+  function clearProof() {
+    setProof('');
+    setProofError('');
+    setProofKey((k) => k + 1);
+  }
 
   async function submit(ev) {
     ev.preventDefault();
@@ -126,8 +154,15 @@ export default function Portal() {
     setSending(true);
     setError('');
     try {
+      const proofId = doc(collection(db, 'paymentProofs')).id;
+      await setDoc(doc(db, 'paymentProofs', proofId), {
+        proof,
+        mac,
+        createdAt: serverTimestamp(),
+      });
       const ref = await addDoc(collection(db, 'requests'), {
         ...portalFields(link, mac),
+        proofId,
         house: house.trim().slice(0, 30),
         name: name.trim().slice(0, 60),
         planDays,
@@ -172,6 +207,9 @@ export default function Portal() {
     setHouse('');
     setName('');
     setError('');
+    setProof('');
+    setProofError('');
+    setProofKey((k) => k + 1);
   }
 
   if (!configLoaded) {
@@ -210,7 +248,7 @@ export default function Portal() {
             {sent ? (
               <div className="card stack">
                 <div className="note ok">
-                  Solicitud enviada para <strong>{house.trim()}</strong>. El administrador la revisará y activará tu
+                  Solicitud enviada para <strong>{house.trim()}</strong>. El administrador revisará tu captura y activará tu
                   acceso.
                 </div>
                 <button type="button" className="btn block" onClick={resetForm}>
@@ -308,12 +346,43 @@ export default function Portal() {
                     </div>
                   </div>
 
+                  <div className="field stack" style={{ gap: 4 }}>
+                    <label className="field" htmlFor="proof-file">
+                      Captura del pago
+                      <input
+                        key={proofKey}
+                        id="proof-file"
+                        type="file"
+                        accept="image/*"
+                        onChange={onProofChange}
+                        aria-invalid={touched && !proof}
+                      />
+                      <span className="hint">Sube una foto o captura de tu Yape o Plin. Solo la ven los administradores.</span>
+                    </label>
+                    {proofBusy && <span className="small muted">Procesando imagen…</span>}
+                    {proofError && <span className="small" style={{ color: 'var(--danger)' }}>{proofError}</span>}
+                    {touched && !proof && !proofBusy && (
+                      <span className="small" style={{ color: 'var(--danger)' }}>Adjunta la captura de tu pago.</span>
+                    )}
+                    {proof && (
+                      <div className="stack" style={{ gap: 6 }}>
+                        <img className="proof-preview" src={proof} alt="Vista previa de la captura" />
+                        <button type="button" className="btn small" onClick={clearProof}>
+                          Quitar captura
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
                   {error && <div className="note err">{error}</div>}
 
-                  <button type="submit" className="btn primary block" disabled={sending}>
+                  <button type="submit" className="btn primary block" disabled={sending || proofBusy}>
                     {sending ? 'Enviando…' : `Ya pagué: enviar solicitud (${money(amount)})`}
                   </button>
                   {touched && !macOk && <p className="small" style={{ color: 'var(--danger)' }}>Falta una MAC válida (AA:BB:CC:DD:EE:FF).</p>}
+                  {touched && !proof && !proofBusy && proofError === '' && (
+                    <p className="small" style={{ color: 'var(--danger)' }}>Falta la captura del pago.</p>
+                  )}
                 </form>
 
                 <div className="card stack">
