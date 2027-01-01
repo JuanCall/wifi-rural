@@ -7,3 +7,7 @@ dist/
 .service-account.json
 
 .firebase/
+
+# secretos locales
+key_cnMaestro.txt
+wifi-rural-firebase-adminsdk-*.json
