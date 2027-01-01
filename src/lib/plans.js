@@ -12,10 +12,13 @@ export function isMac(mac) {
   return /^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/.test(mac || '');
 }
 
-// Month key used to allow one grace per MAC per month. Uses UTC so it matches
-// the server clock that firestore.rules checks (request.time).
+// Month key used to allow one grace per MAC per month. The month changes at
+// midnight in Peru (UTC-5 all year). firestore.rules shifts the server time
+// by the same 5 hours, so the phone clock cannot grant a second grace.
+const PERU_OFFSET_MS = 5 * 60 * 60 * 1000;
 export function currentCycle(date = new Date()) {
-  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+  const peru = new Date(date.getTime() - PERU_OFFSET_MS);
+  return `${peru.getUTCFullYear()}-${String(peru.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
 export function money(value) {

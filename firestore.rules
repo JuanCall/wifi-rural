@@ -12,6 +12,12 @@ service cloud.firestore {
       return m is string && m.matches('^[0-9A-F]{2}(:[0-9A-F]{2}){5}$');
     }
 
+    // "YYYY-MM" of a timestamp, used for the monthly grace. Callers shift the
+    // timestamp by 5 hours so the month changes at midnight in Peru (UTC-5).
+    function cycleOf(t) {
+      return string(t.year()) + '-' + (t.month() < 10 ? '0' : '') + string(t.month());
+    }
+
     function gaFieldsOk(d) {
       return d.gaCmac is string && d.gaCmac.size() <= 20
         && d.gaApMac is string && d.gaApMac.size() <= 20
@@ -66,8 +72,9 @@ service cloud.firestore {
 
     // One 10-minute grace per MAC per month. The document ID is
     // "<MAC>_<YYYY-MM>", so a second create in the same month fails. The
-    // cycle must be the server's UTC month (request.time), not the client's
-    // clock, so changing the phone date does not grant a second grace.
+    // cycle must be the current month in Peru according to the server clock
+    // (request.time minus 5 hours), not the client's clock, so changing the
+    // phone date does not grant a second grace.
     match /graceRequests/{graceId} {
       allow get, list: if isAdmin();
       allow create: if isMac(request.resource.data.mac)
@@ -78,8 +85,7 @@ service cloud.firestore {
         && gaFieldsOk(request.resource.data)
         && request.resource.data.cycle is string
         && request.resource.data.cycle.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
-        && request.resource.data.cycle == string(request.time.year()) + '-'
-             + (request.time.month() < 10 ? '0' : '') + string(request.time.month())
+        && request.resource.data.cycle == cycleOf(request.time - duration.value(5, 'h'))
         && graceId == request.resource.data.mac + '_' + request.resource.data.cycle
         && request.resource.data.applied == false
         && request.resource.data.createdAt == request.time;
