@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../../firebase.js';
 import { DEFAULT_PRICES, PLAN_DAYS, money } from '../../lib/plans.js';
-import { enablePush } from '../../lib/push.js';
+import { enablePush, pushStatus } from '../../lib/push.js';
 
 function formFrom(config) {
   const prices = { ...DEFAULT_PRICES, ...(config?.prices || {}) };
@@ -24,6 +24,28 @@ export default function SettingsTab({ config }) {
   useEffect(() => {
     if (form === null) setForm(formFrom(config));
   }, [config, form]);
+
+  // If permission was already given, refresh the token silently on load so the
+  // panel does not ask to activate notifications again.
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const status = await pushStatus();
+      if (!alive) return;
+      if (status === 'denied') {
+        setPush({ state: 'error', text: 'Los avisos están bloqueados para este sitio. Actívalos en los ajustes del navegador o del celular.' });
+        return;
+      }
+      if (status !== 'granted') return;
+      setPush({ state: 'done', text: 'Avisos activados en este dispositivo.' });
+      try {
+        await enablePush();
+      } catch (e) {
+        if (alive) setPush({ state: 'error', text: e.message || 'No se pudieron verificar los avisos.' });
+      }
+    })();
+    return () => { alive = false; };
+  }, []);
 
   if (form === null) return null;
 
@@ -128,7 +150,7 @@ export default function SettingsTab({ config }) {
           Recibe una notificación cuando llegue una solicitud o se active una gracia. En iPhone, agrega este panel a la
           pantalla de inicio primero.
         </p>
-        <button type="button" className="btn" disabled={push.state === 'sending'} onClick={activatePush}>
+        <button type="button" className="btn" disabled={push.state === 'sending' || push.state === 'done'} onClick={activatePush}>
           {push.state === 'sending' ? 'Activando…' : push.state === 'done' ? 'Avisos activados' : 'Activar avisos en este dispositivo'}
         </button>
         {push.text && <div className={'note ' + (push.state === 'error' ? 'err' : 'ok')}>{push.text}</div>}
