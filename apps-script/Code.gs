@@ -16,6 +16,11 @@
  *
  * El script solo actua si el documento existe en Firestore (requests/{id} o
  * graceRequests/{MAC}_{YYYY-MM}), asi nadie puede abusar del webhook.
+ *
+ * Modelo de casas: homes/{homeId} (label, status, expiresAt, devices[<=5]) y
+ * devices/{MAC} (homeId, firma ga*, estado cnMaestro). El webhook registra el
+ * dispositivo en la casa elegida al activar una gracia y bloquea la gracia si
+ * la casa ya tiene 5 dispositivos.
  */
 
 var GRACE_MINUTES = 10;
@@ -33,10 +38,21 @@ function doPost(e) {
       var doc = fsGet_(origin + '/requests/' + encodeURIComponent(String(body.id)), token);
       if (!doc) return out_({ ok: false, error: 'not_found' });
       var d = values_(doc);
+      var full = false;
+      if (d.homeId) {
+        var hdoc = fsGet_(origin + '/homes/' + encodeURIComponent(String(d.homeId)), token);
+        var home = hdoc ? values_(hdoc) : null;
+        if (home) {
+          var devs = home.devices || [];
+          full = devs.indexOf(d.mac) < 0 && devs.length >= 5;
+        }
+      }
+      var rtitle = full ? 'Casa llena: ' + d.house + ' (solicitud sin cupo)' : 'Nueva solicitud: ' + d.house + ' (' + d.planDays + ' dias)';
       notify_(p, token, pid,
-        'Nueva solicitud: ' + d.house + ' (' + d.planDays + ' dias)',
+        rtitle,
         d.name + ' | ' + d.mac + ' | ' + d.planDays + ' dias | S/ ' + Number(d.amount || 0).toFixed(2) + ' | ' + d.method +
-        ' | ' + (d.gaQv ? 'MAC vinculada al portal' : 'SIN firma ga_Qv'));
+        ' | ' + (d.gaQv ? 'MAC vinculada al portal' : 'SIN firma ga_Qv') +
+        (full ? ' | CASA LLENA (5/5): libera un dispositivo o rechaza la solicitud' : ''));
       return out_({ ok: true });
     }
 
@@ -46,8 +62,28 @@ function doPost(e) {
       if (!gdoc) return out_({ ok: false, error: 'not_found' });
       var g = values_(gdoc);
       if (g.applied === true) return out_({ ok: true, already: true });
+      var reg;
+      try {
+        reg = registerDevice_(origin, token, g.homeId, g);
+      } catch (rerr) {
+        var rmsg = String((rerr && rerr.message) || rerr).slice(0, 300);
+        fsPatch_(url, token, { applied: { booleanValue: true }, error: { stringValue: rmsg } });
+        notify_(p, token, pid, 'Gracia fallida', 'MAC ' + g.mac + ' | ' + rmsg);
+        return out_({ ok: false, error: rmsg });
+      }
+      if (reg === 'full') {
+        fsDelete_(url, token);
+        notify_(p, token, pid, 'Gracia bloqueada: casa llena', 'MAC ' + g.mac + ' | la casa ' + (g.homeId || '') + ' ya tiene 5 dispositivos');
+        return out_({ ok: false, error: 'full' });
+      }
       try {
         cnLogin_(p, g);
+        fsPatch_(origin + '/devices/' + encodeURIComponent(String(g.mac)), token, {
+          cnStatus: { stringValue: 'authorized' },
+          cnError: { nullValue: null },
+          cnSyncedAt: { timestampValue: new Date().toISOString() },
+          updatedAt: { timestampValue: new Date().toISOString() },
+        });
         var until = new Date(Date.now() + GRACE_MINUTES * 60000).toISOString();
         fsPatch_(url, token, {
           applied: { booleanValue: true },
@@ -84,6 +120,7 @@ function values_(doc) {
     else if (v.doubleValue !== undefined) out[k] = Number(v.doubleValue);
     else if (v.booleanValue !== undefined) out[k] = v.booleanValue;
     else if (v.timestampValue !== undefined) out[k] = v.timestampValue;
+    else if (v.arrayValue !== undefined) out[k] = (v.arrayValue.values || []).map(function (x) { return x.stringValue || ''; });
     else out[k] = null;
   });
   return out;
@@ -143,6 +180,50 @@ function fsPatch_(url, token, fields) {
   if (res.getResponseCode() !== 200) {
     throw new Error('Firestore PATCH ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 200));
   }
+}
+
+function fsDelete_(url, token) {
+  var res = UrlFetchApp.fetch(url, { method: 'delete', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) {
+    throw new Error('Firestore DELETE ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 200));
+  }
+}
+
+// Adds the MAC to the house (max 5) and saves the device with its portal
+// signature. Returns 'ok' or 'full'; throws on a bad house or a MAC already
+// registered in another house.
+function registerDevice_(origin, token, homeId, d) {
+  if (!homeId) throw new Error('La gracia no tiene casa (homeId).');
+  if (!d.mac) throw new Error('Falta la MAC.');
+  var homeUrl = origin + '/homes/' + encodeURIComponent(String(homeId));
+  var homeDoc = fsGet_(homeUrl, token);
+  if (!homeDoc) throw new Error('La casa elegida ya no existe.');
+  var home = values_(homeDoc);
+  var devices = home.devices || [];
+  var devUrl = origin + '/devices/' + encodeURIComponent(String(d.mac));
+  var devDoc = fsGet_(devUrl, token);
+  var cur = devDoc ? values_(devDoc) : null;
+  if (cur && cur.homeId && cur.homeId !== homeId) throw new Error('La MAC ya esta registrada en otra casa.');
+  if (devices.indexOf(d.mac) < 0) {
+    if (devices.length >= 5) return 'full';
+    devices.push(d.mac);
+    fsPatch_(homeUrl, token, {
+      devices: { arrayValue: { values: devices.map(function (m) { return { stringValue: m }; }) } },
+      updatedAt: { timestampValue: new Date().toISOString() },
+    });
+  }
+  fsPatch_(devUrl, token, {
+    mac: { stringValue: d.mac },
+    homeId: { stringValue: String(homeId) },
+    gaCmac: { stringValue: d.gaCmac || '' },
+    gaApMac: { stringValue: d.gaApMac || '' },
+    gaQv: { stringValue: d.gaQv || '' },
+    gaSsid: { stringValue: d.gaSsid || '' },
+    gaSrvr: { stringValue: d.gaSrvr || '' },
+    gaNasId: { stringValue: d.gaNasId || '' },
+    updatedAt: { timestampValue: new Date().toISOString() },
+  });
+  return 'ok';
 }
 
 function cnBase_(p) {

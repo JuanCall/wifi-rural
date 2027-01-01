@@ -40,14 +40,18 @@ service cloud.firestore {
     }
 
     // Paid requests. The portal can only create a pending request; only
-    // admins can read or change them.
+    // admins can read or change them. homeId must be an existing house.
     match /requests/{reqId} {
       allow get, list: if isAdmin();
       allow create: if isMac(request.resource.data.mac)
         && request.resource.data.keys().hasOnly([
              'mac', 'gaCmac', 'gaApMac', 'gaQv', 'gaSsid', 'gaSrvr', 'gaNasId',
-             'house', 'name', 'planDays', 'amount', 'method', 'status', 'createdAt', 'proofId'
+             'house', 'homeId', 'name', 'planDays', 'amount', 'method', 'status', 'createdAt', 'proofId'
            ])
+        && request.resource.data.homeId is string
+        && request.resource.data.homeId.size() > 0
+        && request.resource.data.homeId.size() <= 40
+        && exists(/databases/$(database)/documents/homes/$(request.resource.data.homeId))
         && (!('proofId' in request.resource.data)
             || (request.resource.data.proofId is string
                 && request.resource.data.proofId.size() > 0
@@ -79,9 +83,13 @@ service cloud.firestore {
       allow get, list: if isAdmin();
       allow create: if isMac(request.resource.data.mac)
         && request.resource.data.keys().hasOnly([
-             'mac', 'cycle', 'applied', 'createdAt',
+             'mac', 'cycle', 'homeId', 'applied', 'createdAt',
              'gaCmac', 'gaApMac', 'gaQv', 'gaSsid', 'gaSrvr', 'gaNasId'
            ])
+        && request.resource.data.homeId is string
+        && request.resource.data.homeId.size() > 0
+        && request.resource.data.homeId.size() <= 40
+        && exists(/databases/$(database)/documents/homes/$(request.resource.data.homeId))
         && gaFieldsOk(request.resource.data)
         && request.resource.data.cycle is string
         && request.resource.data.cycle.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
@@ -107,9 +115,29 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Per-house state. Written by the admin panel; the cron job uses the
-    // Admin SDK, which bypasses these rules.
-    match /houses/{mac} {
+    // Houses. The portal shows the list so the client picks one; anyone can
+    // read. Only admins write (the cron job uses the Admin SDK). A house holds
+    // up to 5 device MACs in `devices`.
+    match /homes/{homeId} {
+      allow get, list: if true;
+      allow create: if isAdmin()
+        && request.resource.data.label is string
+        && request.resource.data.label.size() > 0
+        && request.resource.data.label.size() <= 30
+        && request.resource.data.devices is list
+        && request.resource.data.devices.size() <= 5;
+      allow update: if isAdmin()
+        && request.resource.data.label is string
+        && request.resource.data.label.size() > 0
+        && request.resource.data.label.size() <= 30
+        && request.resource.data.devices is list
+        && request.resource.data.devices.size() <= 5;
+      allow delete: if isAdmin();
+    }
+
+    // Devices registered to a house, with their portal signature and cnMaestro
+    // state. The portal never reads or writes them directly.
+    match /devices/{mac} {
       allow read, write: if isAdmin();
     }
 

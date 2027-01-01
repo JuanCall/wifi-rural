@@ -32,16 +32,24 @@ function readParams() {
 // Fire-and-forget call to the Apps Script webhook. text/plain avoids a CORS
 // preflight.
 async function notify(payload) {
-  if (!WEBHOOK) return false;
+  if (!WEBHOOK) return { ok: false, error: 'missing_webhook' };
   try {
     const res = await fetch(WEBHOOK, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify(payload),
     });
-    return res.ok;
+    if (!res.ok) return { ok: false, error: 'http_' + res.status };
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    if (data && data.ok === false) return { ok: false, error: data.error || 'error' };
+    return { ok: true };
   } catch {
-    return false;
+    return { ok: false, error: 'network' };
   }
 }
 
@@ -90,7 +98,9 @@ export default function Portal() {
   const [config, setConfig] = useState(null);
   const [configLoaded, setConfigLoaded] = useState(false);
 
-  const [house, setHouse] = useState('');
+  const [homes, setHomes] = useState([]);
+  const [homesLoaded, setHomesLoaded] = useState(false);
+  const [homeId, setHomeId] = useState('');
   const [name, setName] = useState('');
   const [planDays, setPlanDays] = useState(30);
   const [method, setMethod] = useState('yape');
@@ -108,6 +118,19 @@ export default function Portal() {
 
   useEffect(() => {
     return onSnapshot(
+      collection(db, 'homes'),
+      (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, label: String(d.data().label || 'Casa') }));
+        list.sort((a, b) => a.label.localeCompare(b.label, 'es'));
+        setHomes(list);
+        setHomesLoaded(true);
+      },
+      () => setHomesLoaded(true),
+    );
+  }, []);
+
+  useEffect(() => {
+    return onSnapshot(
       doc(db, 'config', 'settings'),
       (snap) => {
         setConfig(snap.exists() ? snap.data() : null);
@@ -119,7 +142,9 @@ export default function Portal() {
 
   const prices = { ...DEFAULT_PRICES, ...(config?.prices || {}) };
   const amount = Number(prices[String(planDays)] ?? 0);
-  const houseOk = house.trim().length > 0;
+  const home = homes.find((h) => h.id === homeId) || null;
+  const homeLabel = home ? home.label : '';
+  const houseOk = Boolean(home);
   const nameOk = name.trim().length > 0;
   const macOk = isMac(mac);
   const formOk = houseOk && nameOk && macOk && amount > 0 && Boolean(proof);
@@ -163,7 +188,8 @@ export default function Portal() {
       const ref = await addDoc(collection(db, 'requests'), {
         ...portalFields(link, mac),
         proofId,
-        house: house.trim().slice(0, 30),
+        homeId,
+        house: homeLabel.slice(0, 30),
         name: name.trim().slice(0, 60),
         planDays,
         amount,
@@ -182,12 +208,13 @@ export default function Portal() {
   }
 
   async function requestGrace() {
-    if (!macOk || !linked || grace === 'sending' || grace === 'done') return;
+    if (!macOk || !linked || !houseOk || grace === 'sending' || grace === 'done') return;
     setGrace('sending');
     const cycle = currentCycle();
     try {
       await setDoc(doc(db, 'graceRequests', `${mac}_${cycle}`), {
         ...portalFields(link, mac),
+        homeId,
         cycle,
         applied: false,
         createdAt: serverTimestamp(),
@@ -197,14 +224,15 @@ export default function Portal() {
       setGrace(e?.code === 'permission-denied' || e?.code === 'already-exists' ? 'used' : 'error');
       return;
     }
-    const ok = await notify({ type: 'grace', mac, cycle });
-    setGrace(ok ? 'done' : 'fallback');
+    const res = await notify({ type: 'grace', mac, cycle });
+    if (res.ok) setGrace('done');
+    else if (res.error === 'full') setGrace('full');
+    else setGrace('fallback');
   }
 
   function resetForm() {
     setSent(false);
     setTouched(false);
-    setHouse('');
     setName('');
     setError('');
     setProof('');
@@ -248,7 +276,7 @@ export default function Portal() {
             {sent ? (
               <div className="card stack">
                 <div className="note ok">
-                  Solicitud enviada para <strong>{house.trim()}</strong>. El administrador revisará tu captura y activará tu
+                  Solicitud enviada para <strong>{homeLabel}</strong>. El administrador revisará tu captura y activará tu
                   acceso.
                 </div>
                 <button type="button" className="btn block" onClick={resetForm}>
@@ -290,16 +318,24 @@ export default function Portal() {
 
                   <label className="field">
                     Casa
-                    <input
-                      type="text"
-                      autoComplete="off"
-                      maxLength={30}
-                      placeholder="Ej.: Casa 3"
-                      value={house}
-                      onChange={(e) => setHouse(e.target.value)}
+                    <select
+                      value={homeId}
+                      onChange={(e) => setHomeId(e.target.value)}
                       aria-invalid={touched && !houseOk}
-                    />
-                    {touched && !houseOk && <span className="hint" style={{ color: 'var(--danger)' }}>Escribe tu casa.</span>}
+                    >
+                      <option value="">Elige tu casa</option>
+                      {homes.map((h) => (
+                        <option key={h.id} value={h.id}>
+                          {h.label}
+                        </option>
+                      ))}
+                    </select>
+                    {homesLoaded && homes.length === 0 && (
+                      <span className="hint">Aún no hay casas registradas. Avisa al administrador.</span>
+                    )}
+                    {touched && !houseOk && homes.length > 0 && (
+                      <span className="hint" style={{ color: 'var(--danger)' }}>Elige tu casa.</span>
+                    )}
                   </label>
 
                   <label className="field">
@@ -393,7 +429,7 @@ export default function Portal() {
                   <button
                     type="button"
                     className="btn"
-                    disabled={!macOk || !linked || grace === 'sending' || grace === 'done'}
+                    disabled={!macOk || !linked || !houseOk || grace === 'sending' || grace === 'done'}
                     onClick={requestGrace}
                   >
                     {grace === 'sending' ? 'Activando…' : `Activar ${GRACE_MINUTES} min de gracia para pagar`}
@@ -412,8 +448,16 @@ export default function Portal() {
                     <div className="note warn">Ya usaste tu gracia este mes. Envía tu solicitud y paga para reactivar el servicio.</div>
                   )}
                   {grace === 'error' && <div className="note err">No se pudo activar la gracia. Intenta de nuevo.</div>}
+                  {grace === 'full' && (
+                    <div className="note warn">
+                      Tu casa ya tiene 5 dispositivos registrados. Pide al administrador que libere un dispositivo para activar la gracia.
+                    </div>
+                  )}
                   {!linked && macOk && (
                     <p className="small muted">La gracia necesita que abras esta página desde el aviso del Wi-Fi.</p>
+                  )}
+                  {linked && macOk && !houseOk && (
+                    <p className="small muted">Elige tu casa arriba para activar la gracia.</p>
                   )}
                 </div>
               </>

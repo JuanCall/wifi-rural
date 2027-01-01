@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { collection, doc, getDoc, limit, onSnapshot, orderBy, query, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../../firebase.js';
-import { extendHouse } from '../../lib/houses.js';
+import { approvePayment } from '../../lib/houses.js';
 import { DEFAULT_PRICES, GRACE_MINUTES, PLAN_DAYS, fmtDate, money } from '../../lib/plans.js';
 import { serverTimestamp } from 'firebase/firestore';
 
@@ -48,15 +48,7 @@ export default function RequestsTab({ config, onPendingCount }) {
     setMessage(null);
     setError('');
     try {
-      const until = await extendHouse(req.mac, chosen, {
-        label: req.house,
-        gaCmac: req.gaCmac,
-        gaApMac: req.gaApMac,
-        gaQv: req.gaQv,
-        gaSsid: req.gaSsid,
-        gaSrvr: req.gaSrvr,
-        gaNasId: req.gaNasId,
-      });
+      const until = await approvePayment(req, chosen);
       await updateDoc(doc(db, 'requests', req.id), {
         status: 'approved',
         planDays: chosen,
@@ -65,7 +57,9 @@ export default function RequestsTab({ config, onPendingCount }) {
         approvedAt: serverTimestamp(),
         approvedBy: auth.currentUser ? auth.currentUser.uid : '',
       });
-      setMessage(`Solicitud de ${req.house} aprobada (${chosen} días). El acceso se activa en el próximo ciclo de cnMaestro (≤ 5 min).`);
+      setMessage(
+        `Solicitud de ${req.house} aprobada (${chosen} días). La casa queda activa con todos sus dispositivos; se aplica en cnMaestro en el próximo ciclo (≤ 5 min).`,
+      );
     } catch (e) {
       console.error(e);
       setError('No se pudo aprobar: ' + e.message);

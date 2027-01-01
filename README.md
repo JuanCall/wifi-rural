@@ -33,21 +33,24 @@ scripts/cnmaestro.mjs           Cliente de la API de cnMaestro
 
 - `config/settings`: `holder`, `yape`, `plin`, `prices { "1","3","14","30" }`, `updatedAt`. Lectura pública, escritura solo admin.
 - `admins/{uid}`: lista de administradores. Se crea a mano en la consola; nadie puede escribirla desde la app.
-- `houses/{MAC}`: `label`, `status` (`active` | `cut` | `expired`), `planDays`, `expiresAt`, `ga*` (firma del portal), `cnStatus` (`authorized` | `blocked` | null), `cnError`, `cnSyncedAt`. Solo admin.
-- `requests/{id}`: solicitud creada por el portal: `mac`, `ga*`, `house`, `name`, `planDays`, `amount`, `method`, `status` (`pending` | `approved` | `rejected`), `createdAt`, `proofId` (opcional). El público solo puede crear con `status: pending`; solo admin lee/actualiza.
+- `homes/{homeId}`: la casa: `label`, `status` (`active` | `cut` | `expired`), `planDays`, `expiresAt`, `devices` (lista de hasta 5 MAC), `createdAt`, `updatedAt`. Lectura pública (el portal muestra la lista); escritura solo admin y el cron/webhook.
+- `devices/{MAC}`: dispositivo registrado en una casa: `mac`, `homeId`, `ga*` (firma del portal), `cnStatus` (`authorized` | `blocked` | null), `cnError`, `cnSyncedAt`, `registeredAt`. Solo admin.
+- `requests/{id}`: solicitud creada por el portal: `mac`, `ga*`, `homeId`, `house` (nombre de la casa), `name`, `planDays`, `amount`, `method`, `status` (`pending` | `approved` | `rejected`), `createdAt`, `proofId` (opcional). El público solo puede crear con `status: pending`; solo admin lee/actualiza.
 - `paymentProofs/{proofId}`: captura del pago en base64 (JPEG, máximo 450,000 caracteres, ~330 KB). El portal la crea antes de la solicitud; solo admin la lee. En el panel, "Ver captura del pago" la carga a demanda.
 - `graceRequests/{MAC}_{YYYY-MM}`: gracia de 10 min. El ID incluye el mes, así que una segunda creación en el mismo mes es rechazada por las reglas. Las reglas exigen que `cycle` sea el mes actual en Perú según la hora del servidor (`request.time` menos 5 horas), no la del celular. Campos: `mac`, `cycle`, `applied`, `createdAt`, `ga*`; el webhook/cron agrega `graceUntil`, `graceEnded`, `error`.
 - `fcmTokens/{token}`: tokens push de los dispositivos admin.
 
 ## Flujos
 
-**Solicitud de pago.** El portal comprime la captura (JPEG, lado máximo 1000 px), crea `paymentProofs/{proofId}`, crea `requests/{id}` con `proofId` y llama al webhook → Apps Script envía correo y push al admin. El admin ve la captura con "Ver captura del pago" antes de aprobar. El admin aprueba con los días elegidos (1/3/14/30): se actualiza `houses/{MAC}` (`status: active`, `expiresAt = max(ahora, vencimiento actual) + días`) y la solicitud queda `approved`. El siguiente ciclo del cron (cada 5 min) llama a `POST /api/v1/easypass/external-portal/login` y marca `cnStatus: authorized`.
+**Casas y cupo.** El admin crea las casas en Casas activas (nombre). Cada casa admite hasta 5 dispositivos (MAC). El portal muestra la lista de casas; el cliente elige la suya.
 
-**Gracia de 10 min.** El portal crea `graceRequests/{MAC}_{mes}` y llama al webhook. Apps Script verifica que el documento exista, llama a `POST /api/v1/easypass/external-portal/login`, marca `applied: true`, `graceUntil = ahora + 10 min` y avisa al admin. Si el webhook falla, el cron activa la gracia tras 90 s. Al cumplirse los 10 min, el cron llama a `POST /api/v1/easypass/external-portal/logout` (salvo que la casa ya esté pagada y activa).
+**Solicitud de pago.** El portal comprime la captura (JPEG, lado máximo 1000 px), crea `paymentProofs/{proofId}`, crea `requests/{id}` con `homeId` y `proofId`, y llama al webhook → Apps Script envía correo y push al admin (con aviso "casa llena" si corresponde). El admin ve la captura con "Ver captura del pago" antes de aprobar. Al aprobar con los días elegidos (1/3/14/30): si la MAC no está en la casa se registra (y se rechaza la aprobación si la casa ya tiene 5); se crea/actualiza `devices/{MAC}` con la firma `ga*`; `homes/{homeId}` pasa a `active` con `expiresAt = max(ahora, vencimiento actual) + días`. El siguiente ciclo del cron (cada 5 min) autoriza todos los dispositivos de la casa con `POST /api/v1/easypass/external-portal/login`.
 
-**Corte y vencimiento.** "Cortar ahora" pone `status: cut`. El cron detecta `status != active` o `expiresAt <= ahora`, llama a `logout` y marca `cnStatus: blocked` (y `status: expired` si venció solo).
+**Gracia de 10 min.** El portal crea `graceRequests/{MAC}_{mes}` (con `homeId`) y llama al webhook. Apps Script registra la MAC en la casa si hay cupo (si la casa tiene 5, borra la gracia, avisa al admin y responde "casa llena"), llama a `POST /api/v1/easypass/external-portal/login`, marca `applied: true`, `graceUntil = ahora + 10 min` y avisa al admin. Si el webhook falla, el cron activa la gracia tras 90 s (con el mismo límite de 5). Al cumplirse los 10 min, el cron llama a `POST /api/v1/easypass/external-portal/logout` (salvo que la casa ya esté pagada y activa).
 
-**Sumar días.** Actualiza `expiresAt` y `status: active`. Si `cnStatus` ya es `authorized`, el cron no vuelve a llamar a cnMaestro; si estaba bloqueada, la reautoriza con la firma `ga*` guardada.
+**Corte y vencimiento.** "Cortar ahora" pone `homes.status = cut`. El cron detecta casa `cut` o vencida, llama a `logout` de cada dispositivo y marca `cnStatus: blocked` (y `status: expired` si venció solo).
+
+**Sumar días.** Actualiza `homes.expiresAt` y `status: active` (vale para todos los dispositivos de la casa). Si un dispositivo ya está `authorized`, el cron no vuelve a llamar a cnMaestro; si estaba bloqueado, lo reautoriza con la firma `ga*` guardada. **Quitar dispositivo** (Casas activas) borra la MAC de la casa, borra `devices/{MAC}` y libera un cupo.
 
 ## Límites conocidos y decisiones
 
@@ -64,6 +67,6 @@ scripts/cnmaestro.mjs           Cliente de la API de cnMaestro
 
 ## Límites de seguridad
 
-- Las reglas de Firestore validan tipo, longitud y valores de cada campo público. Nada público puede leer `requests`, `houses`, `admins` ni `fcmTokens`.
+- Las reglas de Firestore validan tipo, longitud y valores de cada campo público. Nada público puede leer `requests`, `devices`, `paymentProofs`, `admins` ni `fcmTokens`. De `homes` (casas) la lectura es pública porque el portal muestra la lista; solo admin escribe.
 - El webhook solo actúa si el documento existe en Firestore; no acepta MACs arbitrarias.
 - `CNMAESTRO_SECRET_KEY`, la cuenta de servicio y las credenciales de invitado nunca llegan al navegador.
