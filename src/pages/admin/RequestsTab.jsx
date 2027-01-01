@@ -137,7 +137,7 @@ export default function RequestsTab({ config, onPendingCount }) {
             <div className="card stack" key={r.id}>
               <div className="row between top-align">
                 <div className="grow">
-                  <strong>{r.house}</strong>
+                  <strong className="title">{r.house}</strong>
                   <div className="small muted">{r.name}</div>
                 </div>
                 <span className={'chip ' + (r.status === 'pending' ? 'warn' : r.status === 'approved' ? 'ok' : 'err')}>
@@ -148,7 +148,7 @@ export default function RequestsTab({ config, onPendingCount }) {
                 <span className="mono">{r.mac}</span> · Plan {r.planDays} {r.planDays === 1 ? 'día' : 'días'} · {money(r.amount)} ·{' '}
                 {r.method === 'yape' ? 'Yape' : 'Plin'}
               </div>
-              <div className="small muted">{fmtDate(r.createdAt)}</div>
+              <div className="small muted tabular">{fmtDate(r.createdAt)}</div>
               <div>
                 {r.proofId ? (
                   <button
@@ -184,7 +184,7 @@ export default function RequestsTab({ config, onPendingCount }) {
                   </button>
                 </div>
               ) : (
-                <div className="small muted">
+                <div className="small muted tabular">
                   {r.status === 'approved'
                     ? `Aprobada ${fmtDate(r.approvedAt)} · vence ${fmtDate(r.expiresAt)}`
                     : `Rechazada ${fmtDate(r.rejectedAt)}`}
@@ -195,7 +195,7 @@ export default function RequestsTab({ config, onPendingCount }) {
         })}
       </div>
 
-      <h2 style={{ marginTop: 22 }}>Gracia reciente</h2>
+      <h2 className="section-title">Gracia reciente</h2>
       <p className="small muted">Activaciones de {GRACE_MINUTES} minutos (una por mes y por dispositivo).</p>
       <div className="list">
         {graces.length === 0 && <div className="card center muted">Sin usos de gracia.</div>}
@@ -208,7 +208,7 @@ export default function RequestsTab({ config, onPendingCount }) {
                 <span className="mono small break">{g.mac}</span>
                 <span className={'chip ' + cls}>{state}</span>
               </div>
-              <div className="small muted">
+              <div className="small muted tabular">
                 Ciclo {g.cycle} · {fmtDate(g.createdAt)}
                 {g.graceUntil ? ` · hasta ${fmtDate(g.graceUntil)}` : ''}
               </div>

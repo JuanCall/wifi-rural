@@ -93,7 +93,7 @@ export default function SettingsTab({ config }) {
         </label>
 
         <div className="stack" style={{ gap: 6 }}>
-          <span className="small" style={{ fontWeight: 600, color: '#334155' }}>Precio por plan (S/)</span>
+          <span className="field-label">Precio por plan (S/)</span>
           <div className="seg" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
             {PLAN_DAYS.map((d) => (
               <label className="field" key={d}>

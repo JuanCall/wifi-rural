@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '../../firebase.js';
-import { MAX_DEVICES, createHome, cutHome, extendHome, removeDevice } from '../../lib/houses.js';
+import { MAX_DEVICES, createHome, cutHome, deleteHome, extendHome, removeDevice, renameHome } from '../../lib/houses.js';
 import { fmtDate, statusOf } from '../../lib/plans.js';
 
 const EXTRA_DAYS = [1, 3, 7, 14, 30];
@@ -12,6 +12,8 @@ export default function HousesTab() {
   const [newLabel, setNewLabel] = useState('');
   const [days, setDays] = useState({});
   const [busy, setBusy] = useState('');
+  const [editId, setEditId] = useState('');
+  const [editLabel, setEditLabel] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
@@ -92,6 +94,55 @@ export default function HousesTab() {
     }
   }
 
+  function startEdit(home) {
+    setEditId(home.id);
+    setEditLabel(home.label || '');
+    setMessage('');
+    setError('');
+  }
+
+  async function saveName(home) {
+    if (busy) return;
+    if (!editLabel.trim()) return;
+    setBusy('ren:' + home.id);
+    setMessage('');
+    setError('');
+    try {
+      await renameHome(home.id, editLabel);
+      setEditId('');
+      setMessage('Nombre actualizado.');
+    } catch (e) {
+      console.error(e);
+      setError('No se pudo cambiar el nombre: ' + e.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function removeHome(home) {
+    if (busy) return;
+    const list = devicesOf(home.id);
+    if (
+      !window.confirm(
+        `¿Eliminar la casa ${home.label || 'esta casa'}? Se quitan sus ${list.length} dispositivo(s); su acceso se corta en el próximo ciclo (≤ 5 min). Las solicitudes pendientes de esta casa ya no se podrán aprobar.`,
+      )
+    )
+      return;
+    setBusy('delhome:' + home.id);
+    setMessage('');
+    setError('');
+    try {
+      await deleteHome(home.id);
+      if (editId === home.id) setEditId('');
+      setMessage(`Casa ${home.label || ''} eliminada.`);
+    } catch (e) {
+      console.error(e);
+      setError('No se pudo eliminar la casa: ' + e.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
   async function removeDev(home, dev) {
     if (busy) return;
     if (!window.confirm(`¿Quitar el dispositivo ${dev.mac} de ${home.label || 'esta casa'}? Su acceso se corta en el próximo ciclo (≤ 5 min) y se libera un cupo.`)) return;
@@ -151,29 +202,61 @@ export default function HousesTab() {
           const selected = Number(days[h.id] ?? 1);
           const list = devicesOf(h.id);
           const full = list.length >= MAX_DEVICES;
+          const stLabel = st === 'activa' ? 'Activo' : st === 'cortada' ? 'Cortado' : 'Vencido';
           return (
             <div className="card stack" key={h.id}>
               <div className="row between top-align">
                 <div className="grow">
-                  <strong>{h.label || 'Casa'}</strong>
+                  {editId === h.id ? (
+                    <div className="actions">
+                      <label className="field grow">
+                        Nombre de la casa
+                        <input
+                          type="text"
+                          maxLength={30}
+                          value={editLabel}
+                          onChange={(e) => setEditLabel(e.target.value)}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn small primary"
+                        disabled={busy === 'ren:' + h.id || !editLabel.trim()}
+                        onClick={() => saveName(h)}
+                      >
+                        {busy === 'ren:' + h.id ? 'Guardando…' : 'Guardar'}
+                      </button>
+                      <button type="button" className="btn small" disabled={busy === 'ren:' + h.id} onClick={() => setEditId('')}>
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <strong className="title">{h.label || 'Casa'}</strong>
+                  )}
                   <div className="small muted">
                     Dispositivos: {list.length}/{MAX_DEVICES}
                     {full ? ' · cupo lleno' : ''}
                   </div>
                 </div>
-                <span className={'chip ' + (st === 'activa' ? 'ok' : st === 'cortada' ? 'err' : 'warn')}>{st}</span>
+                <span className={'chip ' + (st === 'activa' ? 'ok' : st === 'cortada' ? 'err' : 'warn')}>{stLabel}</span>
               </div>
-              <div className="small">
-                {h.status === 'active' && h.expiresAt ? `Vence: ${fmtDate(h.expiresAt)}` : h.expiresAt ? `Último vencimiento: ${fmtDate(h.expiresAt)}` : 'Sin vencimiento registrado'}
-                {h.planDays ? ` · Plan de ${h.planDays} ${h.planDays === 1 ? 'día' : 'días'}` : ''}
+              <div className="exp">
+                {h.status === 'active' && h.expiresAt ? (
+                  <><span className="label">Vence</span> <strong>{fmtDate(h.expiresAt)}</strong></>
+                ) : h.expiresAt ? (
+                  <><span className="label">Último vencimiento</span> <strong className="muted">{fmtDate(h.expiresAt)}</strong></>
+                ) : (
+                  <span className="label">Sin vencimiento registrado</span>
+                )}
+                {h.planDays ? <span className="label">· Plan de {h.planDays} {h.planDays === 1 ? 'día' : 'días'}</span> : null}
               </div>
 
-              <div className="stack" style={{ gap: 6 }}>
+              <div className="stack" style={{ gap: 0 }}>
                 {list.length === 0 && <div className="small muted">Sin dispositivos registrados.</div>}
                 {list.map((d) => {
                   const cn = d.cnStatus === 'authorized' ? 'autorizado' : d.cnStatus === 'blocked' ? 'bloqueado' : 'pendiente';
                   return (
-                    <div className="pay" key={d.id}>
+                    <div className="dev" key={d.id}>
                       <div className="grow">
                         <div className="mono small break">{d.mac}</div>
                         <div className="small muted">
@@ -211,6 +294,19 @@ export default function HousesTab() {
                 </button>
                 <button type="button" className="btn danger" disabled={busy === h.id || h.status === 'cut'} onClick={() => cutNow(h)}>
                   Cortar ahora
+                </button>
+                {editId !== h.id && (
+                  <button type="button" className="btn small" disabled={Boolean(busy)} onClick={() => startEdit(h)}>
+                    Editar nombre
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn small danger"
+                  disabled={busy === 'delhome:' + h.id || busy === h.id}
+                  onClick={() => removeHome(h)}
+                >
+                  {busy === 'delhome:' + h.id ? 'Eliminando…' : 'Eliminar casa'}
                 </button>
               </div>
             </div>

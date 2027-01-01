@@ -1,4 +1,6 @@
-import { addDoc, collection, doc, runTransaction, serverTimestamp, Timestamp, updateDoc } from 'firebase/firestore';
+import {
+  addDoc, collection, doc, getDocs, query, runTransaction, serverTimestamp, Timestamp, updateDoc, where, writeBatch,
+} from 'firebase/firestore';
 import { db } from '../firebase.js';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -50,6 +52,25 @@ export async function extendHome(homeId, days) {
 
 export async function cutHome(homeId) {
   await updateDoc(doc(db, 'homes', homeId), { status: 'cut', updatedAt: serverTimestamp() });
+}
+
+// Renames a house. The portal shows the new name right away.
+export async function renameHome(homeId, label) {
+  const name = String(label || '').trim().slice(0, 30);
+  if (!name) throw new Error('Escribe el nombre de la casa.');
+  await updateDoc(doc(db, 'homes', homeId), { label: name, updatedAt: serverTimestamp() });
+}
+
+// Deletes a house. Its device records stay (without a house) so the cron job
+// revokes their access in cnMaestro; the MACs can join another house later.
+export async function deleteHome(homeId) {
+  const snap = await getDocs(query(collection(db, 'devices'), where('homeId', '==', homeId)));
+  const batch = writeBatch(db);
+  snap.docs.forEach((d) => {
+    batch.set(d.ref, { homeId: '', updatedAt: serverTimestamp() }, { merge: true });
+  });
+  batch.delete(doc(db, 'homes', homeId));
+  await batch.commit();
 }
 
 // Frees one of the 5 slots: removes the MAC from the house and deletes its

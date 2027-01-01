@@ -79,9 +79,9 @@ function CopyNumber({ label, number }) {
   }
   return (
     <div className="pay">
-      <div>
+      <div className="grow">
         <div className="small muted">{label}</div>
-        <div className="mono">{number}</div>
+        <div className="pay-num break">{number}</div>
       </div>
       <button type="button" className="btn small" onClick={copy}>
         {copied ? 'Copiado' : 'Copiar número'}
@@ -261,13 +261,18 @@ export default function Portal() {
         ) : (
           <>
             <div className="card stack">
-              <div className="row between">
-                <h2>Pago por Yape o Plin</h2>
-                <span className="chip">{money(amount)}</span>
+              <div className="row between top-align">
+                <div className="grow">
+                  <h2>Pago por Yape o Plin</h2>
+                  <p className="small muted" style={{ marginTop: 4 }}>
+                    Titular: <strong className="ink">{config.holder || '—'}</strong>
+                  </p>
+                </div>
+                <div className="price-hero">
+                  <span className="small muted">Plan 30 días</span>
+                  <strong>{money(prices['30'])}</strong>
+                </div>
               </div>
-              <p className="small">
-                Titular: <strong>{config.holder || '—'}</strong>
-              </p>
               <CopyNumber label="Yape" number={config.yape} />
               <CopyNumber label="Plin" number={config.plin} />
               <p className="small muted">Paga el monto del plan y luego envía tu solicitud con tus datos.</p>
@@ -352,8 +357,8 @@ export default function Portal() {
                     {touched && !nameOk && <span className="hint" style={{ color: 'var(--danger)' }}>Escribe tu nombre.</span>}
                   </label>
 
-                  <div className="field stack" style={{ gap: 4 }}>
-                    <span className="small" style={{ fontWeight: 600, color: '#334155' }}>Plan</span>
+                  <div className="field stack" style={{ gap: 6 }}>
+                    <span className="field-label">Plan</span>
                     <div className="seg" role="group" aria-label="Plan">
                       {PLAN_DAYS.map((d) => (
                         <button
@@ -370,8 +375,8 @@ export default function Portal() {
                     </div>
                   </div>
 
-                  <div className="field stack" style={{ gap: 4 }}>
-                    <span className="small" style={{ fontWeight: 600, color: '#334155' }}>Pagaste con</span>
+                  <div className="field stack" style={{ gap: 6 }}>
+                    <span className="field-label">Pagaste con</span>
                     <div className="seg two" role="group" aria-label="Medio de pago">
                       <button type="button" className={method === 'yape' ? 'on' : ''} aria-pressed={method === 'yape'} onClick={() => setMethod('yape')}>
                         Yape
@@ -382,7 +387,7 @@ export default function Portal() {
                     </div>
                   </div>
 
-                  <div className="field stack" style={{ gap: 4 }}>
+                  <div className="field stack" style={{ gap: 6 }}>
                     <label className="field" htmlFor="proof-file">
                       Captura del pago
                       <input
@@ -412,7 +417,7 @@ export default function Portal() {
 
                   {error && <div className="note err">{error}</div>}
 
-                  <button type="submit" className="btn primary block" disabled={sending || proofBusy}>
+                  <button type="submit" className="btn primary block cta-sticky" disabled={sending || proofBusy}>
                     {sending ? 'Enviando…' : `Ya pagué: enviar solicitud (${money(amount)})`}
                   </button>
                   {touched && !macOk && <p className="small" style={{ color: 'var(--danger)' }}>Falta una MAC válida (AA:BB:CC:DD:EE:FF).</p>}
@@ -428,7 +433,7 @@ export default function Portal() {
                   </p>
                   <button
                     type="button"
-                    className="btn"
+                    className="btn block"
                     disabled={!macOk || !linked || !houseOk || grace === 'sending' || grace === 'done'}
                     onClick={requestGrace}
                   >
