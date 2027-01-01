@@ -1,0 +1,33 @@
+name: cnMaestro sync (expirations, graces)
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: cnmaestro-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Sync houses and graces with cnMaestro
+        run: node scripts/cron.mjs
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          CNMAESTRO_PORTAL_URL: ${{ secrets.CNMAESTRO_PORTAL_URL }}
+          CNMAESTRO_SECRET_KEY: ${{ secrets.CNMAESTRO_SECRET_KEY }}
+          CNMAESTRO_GUEST_USER: ${{ secrets.CNMAESTRO_GUEST_USER }}
+          CNMAESTRO_GUEST_PASS: ${{ secrets.CNMAESTRO_GUEST_PASS }}

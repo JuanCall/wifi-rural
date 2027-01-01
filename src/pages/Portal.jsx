@@ -1,0 +1,357 @@
+import { useEffect, useState } from 'react';
+import { addDoc, collection, doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { db } from '../firebase.js';
+import { DEFAULT_PRICES, GRACE_MINUTES, PLAN_DAYS, currentCycle, isMac, money, normalizeMac } from '../lib/plans.js';
+
+const WEBHOOK = import.meta.env.VITE_APPS_SCRIPT_URL || '';
+
+// cnMaestro/AP captive portal parameters. ga_* is the signature cnMaestro
+// needs later to authorize the client through /api/v2/ext-portals/login.
+function readParams() {
+  const p = new URLSearchParams(window.location.search);
+  const pick = (...keys) => {
+    for (const k of keys) {
+      const v = p.get(k);
+      if (v && v.trim()) return v.trim();
+    }
+    return '';
+  };
+  const macRaw = pick('ga_cmac', 'client_mac', 'mac', 'callingstationid', 'macaddress', 'sta_mac');
+  return {
+    mac: normalizeMac(macRaw),
+    gaCmac: pick('ga_cmac'),
+    gaApMac: pick('ga_ap_mac', 'ap_mac'),
+    gaQv: pick('ga_Qv', 'ga_qv'),
+    gaSsid: pick('ga_ssid', 'ssid').slice(0, 32),
+    gaSrvr: pick('ga_srvr', 'ga_srv').slice(0, 60),
+    gaNasId: pick('ga_nas_id').slice(0, 40),
+  };
+}
+
+// Fire-and-forget call to the Apps Script webhook. text/plain avoids a CORS
+// preflight.
+async function notify(payload) {
+  if (!WEBHOOK) return false;
+  try {
+    const res = await fetch(WEBHOOK, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+function portalFields(link, mac) {
+  return {
+    mac,
+    gaCmac: link.gaCmac.slice(0, 20),
+    gaApMac: link.gaApMac.slice(0, 20),
+    gaQv: link.gaQv.slice(0, 400),
+    gaSsid: link.gaSsid,
+    gaSrvr: link.gaSrvr.slice(0, 60),
+    gaNasId: link.gaNasId.slice(0, 40),
+  };
+}
+
+function CopyNumber({ label, number }) {
+  const [copied, setCopied] = useState(false);
+  if (!number) return null;
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(number);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+    }
+  }
+  return (
+    <div className="pay">
+      <div>
+        <div className="small muted">{label}</div>
+        <div className="mono">{number}</div>
+      </div>
+      <button type="button" className="btn small" onClick={copy}>
+        {copied ? 'Copiado' : 'Copiar número'}
+      </button>
+    </div>
+  );
+}
+
+export default function Portal() {
+  const [link] = useState(readParams);
+  const [manualMac, setManualMac] = useState('');
+  const mac = link.mac || normalizeMac(manualMac);
+
+  const [config, setConfig] = useState(null);
+  const [configLoaded, setConfigLoaded] = useState(false);
+
+  const [house, setHouse] = useState('');
+  const [name, setName] = useState('');
+  const [planDays, setPlanDays] = useState(30);
+  const [method, setMethod] = useState('yape');
+  const [touched, setTouched] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState('');
+
+  const [grace, setGrace] = useState('idle');
+
+  useEffect(() => {
+    return onSnapshot(
+      doc(db, 'config', 'settings'),
+      (snap) => {
+        setConfig(snap.exists() ? snap.data() : null);
+        setConfigLoaded(true);
+      },
+      () => setConfigLoaded(true),
+    );
+  }, []);
+
+  const prices = { ...DEFAULT_PRICES, ...(config?.prices || {}) };
+  const amount = Number(prices[String(planDays)] ?? 0);
+  const houseOk = house.trim().length > 0;
+  const nameOk = name.trim().length > 0;
+  const macOk = isMac(mac);
+  const formOk = houseOk && nameOk && macOk && amount > 0;
+  const linked = Boolean(link.gaApMac && link.gaQv);
+
+  async function submit(ev) {
+    ev.preventDefault();
+    setTouched(true);
+    if (!formOk || sending) return;
+    setSending(true);
+    setError('');
+    try {
+      const ref = await addDoc(collection(db, 'requests'), {
+        ...portalFields(link, mac),
+        house: house.trim().slice(0, 30),
+        name: name.trim().slice(0, 60),
+        planDays,
+        amount,
+        method,
+        status: 'pending',
+        createdAt: serverTimestamp(),
+      });
+      notify({ type: 'request', id: ref.id });
+      setSent(true);
+    } catch (e) {
+      console.error(e);
+      setError('No se pudo enviar la solicitud. Revisa tu conexión e intenta de nuevo.');
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function requestGrace() {
+    if (!macOk || !linked || grace === 'sending' || grace === 'done') return;
+    setGrace('sending');
+    const cycle = currentCycle();
+    try {
+      await setDoc(doc(db, 'graceRequests', `${mac}_${cycle}`), {
+        ...portalFields(link, mac),
+        cycle,
+        applied: false,
+        createdAt: serverTimestamp(),
+      });
+    } catch (e) {
+      // The rules only allow create: an existing doc means grace was used.
+      setGrace(e?.code === 'permission-denied' || e?.code === 'already-exists' ? 'used' : 'error');
+      return;
+    }
+    const ok = await notify({ type: 'grace', mac, cycle });
+    setGrace(ok ? 'done' : 'fallback');
+  }
+
+  function resetForm() {
+    setSent(false);
+    setTouched(false);
+    setHouse('');
+    setName('');
+    setError('');
+  }
+
+  if (!configLoaded) {
+    return (
+      <div className="wrap">
+        <div className="card center muted">Cargando…</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="wrap">
+      <div className="stack">
+        <div>
+          <h1>Internet Wi-Fi rural</h1>
+          <p className="small muted">Solicita la activación de tu servicio o usa la gracia para pagar.</p>
+        </div>
+
+        {!config ? (
+          <div className="note warn">El portal aún no está configurado. Avisa al administrador.</div>
+        ) : (
+          <>
+            <div className="card stack">
+              <div className="row between">
+                <h2>Pago por Yape o Plin</h2>
+                <span className="chip">{money(amount)}</span>
+              </div>
+              <p className="small">
+                Titular: <strong>{config.holder || '—'}</strong>
+              </p>
+              <CopyNumber label="Yape" number={config.yape} />
+              <CopyNumber label="Plin" number={config.plin} />
+              <p className="small muted">Paga el monto del plan y luego envía tu solicitud con tus datos.</p>
+            </div>
+
+            {sent ? (
+              <div className="card stack">
+                <div className="note ok">
+                  Solicitud enviada para <strong>{house.trim()}</strong>. El administrador la revisará y activará tu
+                  acceso.
+                </div>
+                <button type="button" className="btn block" onClick={resetForm}>
+                  Enviar otra solicitud
+                </button>
+              </div>
+            ) : (
+              <>
+                <form className="card stack" onSubmit={submit} noValidate>
+                  <h2>Tus datos</h2>
+
+                  {!macOk && (
+                    <label className="field">
+                      MAC de tu dispositivo
+                      <input
+                        type="text"
+                        inputMode="text"
+                        autoCapitalize="characters"
+                        placeholder="AA:BB:CC:DD:EE:FF"
+                        value={manualMac}
+                        onChange={(e) => setManualMac(e.target.value)}
+                        aria-invalid={touched && !macOk}
+                      />
+                      <span className="hint">No se recibió la MAC desde el Wi-Fi. Escríbela o abre esta página desde el aviso de inicio de sesión.</span>
+                    </label>
+                  )}
+                  {macOk && (
+                    <p className="small muted">
+                      Dispositivo: <span className="mono">{mac}</span>
+                    </p>
+                  )}
+
+                  {macOk && !linked && (
+                    <div className="note warn">
+                      Esta página no se abrió desde el aviso del Wi-Fi. Para activar tu acceso, reconéctate a la red y
+                      abre el portal desde el aviso de inicio de sesión.
+                    </div>
+                  )}
+
+                  <label className="field">
+                    Casa
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      maxLength={30}
+                      placeholder="Ej.: Casa 3"
+                      value={house}
+                      onChange={(e) => setHouse(e.target.value)}
+                      aria-invalid={touched && !houseOk}
+                    />
+                    {touched && !houseOk && <span className="hint" style={{ color: 'var(--danger)' }}>Escribe tu casa.</span>}
+                  </label>
+
+                  <label className="field">
+                    Nombre
+                    <input
+                      type="text"
+                      autoComplete="name"
+                      maxLength={60}
+                      placeholder="Nombre de quien paga"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      aria-invalid={touched && !nameOk}
+                    />
+                    {touched && !nameOk && <span className="hint" style={{ color: 'var(--danger)' }}>Escribe tu nombre.</span>}
+                  </label>
+
+                  <div className="field stack" style={{ gap: 4 }}>
+                    <span className="small" style={{ fontWeight: 600, color: '#334155' }}>Plan</span>
+                    <div className="seg" role="group" aria-label="Plan">
+                      {PLAN_DAYS.map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          className={planDays === d ? 'on' : ''}
+                          aria-pressed={planDays === d}
+                          onClick={() => setPlanDays(d)}
+                        >
+                          {d} {d === 1 ? 'día' : 'días'}
+                          <span>{money(prices[String(d)])}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="field stack" style={{ gap: 4 }}>
+                    <span className="small" style={{ fontWeight: 600, color: '#334155' }}>Pagaste con</span>
+                    <div className="seg two" role="group" aria-label="Medio de pago">
+                      <button type="button" className={method === 'yape' ? 'on' : ''} aria-pressed={method === 'yape'} onClick={() => setMethod('yape')}>
+                        Yape
+                      </button>
+                      <button type="button" className={method === 'plin' ? 'on' : ''} aria-pressed={method === 'plin'} onClick={() => setMethod('plin')}>
+                        Plin
+                      </button>
+                    </div>
+                  </div>
+
+                  {error && <div className="note err">{error}</div>}
+
+                  <button type="submit" className="btn primary block" disabled={sending}>
+                    {sending ? 'Enviando…' : `Ya pagué: enviar solicitud (${money(amount)})`}
+                  </button>
+                  {touched && !macOk && <p className="small" style={{ color: 'var(--danger)' }}>Falta una MAC válida (AA:BB:CC:DD:EE:FF).</p>}
+                </form>
+
+                <div className="card stack">
+                  <h2>¿Aún no pagaste?</h2>
+                  <p className="small muted">
+                    Activa {GRACE_MINUTES} minutos de internet para pagar. Se puede usar una vez por mes.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={!macOk || !linked || grace === 'sending' || grace === 'done'}
+                    onClick={requestGrace}
+                  >
+                    {grace === 'sending' ? 'Activando…' : `Activar ${GRACE_MINUTES} min de gracia para pagar`}
+                  </button>
+                  {grace === 'done' && (
+                    <div className="note ok">
+                      Gracia activada por {GRACE_MINUTES} minutos. Conéctate al Wi-Fi, paga y envía tu solicitud.
+                    </div>
+                  )}
+                  {grace === 'fallback' && (
+                    <div className="note info">
+                      Aviso recibido. La gracia se activa en menos de 2 minutos; vuelve a conectarte al Wi-Fi.
+                    </div>
+                  )}
+                  {grace === 'used' && (
+                    <div className="note warn">Ya usaste tu gracia este mes. Envía tu solicitud y paga para reactivar el servicio.</div>
+                  )}
+                  {grace === 'error' && <div className="note err">No se pudo activar la gracia. Intenta de nuevo.</div>}
+                  {!linked && macOk && (
+                    <p className="small muted">La gracia necesita que abras esta página desde el aviso del Wi-Fi.</p>
+                  )}
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
